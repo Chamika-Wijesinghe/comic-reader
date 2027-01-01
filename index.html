@@ -1,0 +1,303 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=3.0">
+  <meta name="theme-color" content="#000000">
+  <title>My Comic Reader</title>
+  <!-- JSZip CDN for reading .cbz / .zip files -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      background: #000;
+      color: #fff;
+      font-family: system-ui, -apple-system, sans-serif;
+      overflow-x: hidden;
+      -webkit-tap-highlight-color: transparent;
+    }
+
+    /* Top & Bottom Overlay Bars */
+    .bar {
+      position: fixed;
+      left: 0; right: 0;
+      background: rgba(15, 15, 15, 0.92);
+      backdrop-filter: blur(8px);
+      padding: 12px 16px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      z-index: 100;
+      transition: transform 0.25s ease;
+    }
+    #topBar { top: 0; border-bottom: 1px solid #222; }
+    #bottomBar { bottom: 0; border-top: 1px solid #222; gap: 12px; }
+    .hidden-top { transform: translateY(-100%); }
+    .hidden-bottom { transform: translateY(100%); }
+
+    .title {
+      font-size: 14px;
+      font-weight: 600;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      max-width: 55%;
+    }
+    button, .file-btn {
+      background: #2563eb;
+      color: #fff;
+      border: none;
+      padding: 8px 12px;
+      border-radius: 6px;
+      font-size: 13px;
+      font-weight: 500;
+      cursor: pointer;
+    }
+    .btn-secondary { background: #333; }
+    input[type="file"] { display: none; }
+
+    /* Empty State / Home */
+    #home {
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+      text-align: center;
+      gap: 16px;
+    }
+    #home h1 { font-size: 22px; }
+    #home p { color: #aaa; font-size: 14px; max-width: 300px; }
+
+    /* Reader Area */
+    #reader {
+      display: none;
+      width: 100%;
+      min-height: 100vh;
+      background: #000;
+    }
+    /* Vertical Mode (Webtoon/Manhwa) */
+    #reader.vertical {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+    }
+    #reader.vertical img {
+      width: 100%;
+      max-width: 900px;
+      display: block;
+      height: auto;
+    }
+    /* Single Page Mode (Manga/Comics) */
+    #reader.paged {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      height: 100vh;
+      overflow: hidden;
+    }
+    #reader.paged img {
+      max-width: 100%;
+      max-height: 100vh;
+      object-fit: contain;
+    }
+
+    /* Progress Slider */
+    input[type="range"] { flex: 1; accent-color: #2563eb; }
+    #pageInfo { font-size: 13px; min-width: 55px; text-align: right; color: #ccc; }
+  </style>
+</head>
+<body>
+
+  <!-- Top Bar -->
+  <div id="topBar" class="bar">
+    <span class="title" id="comicTitle">My Comic Reader</span>
+    <div style="display:flex; gap:8px;">
+      <button id="modeBtn" class="btn-secondary" style="display:none;">Mode: Vertical</button>
+      <label class="file-btn">
+        Open CBZ
+        <input type="file" id="fileInput" accept=".cbz,.zip">
+      </label>
+    </div>
+  </div>
+
+  <!-- Home Screen -->
+  <div id="home">
+    <h1>Comic Reader</h1>
+    <p>Phone එකේ තියෙන .CBZ හෝ .ZIP comic file එකක් select කරලා කියවන්න පටන් ගන්න.</p>
+    <label class="file-btn" style="padding:12px 24px; font-size:15px;">
+      Select Comic File (.CBZ)
+      <input type="file" id="fileInputHome" accept=".cbz,.zip">
+    </label>
+  </div>
+
+  <!-- Reader Container -->
+  <div id="reader"></div>
+
+  <!-- Bottom Bar -->
+  <div id="bottomBar" class="bar hidden-bottom">
+    <button id="prevBtn" class="btn-secondary">Prev</button>
+    <input type="range" id="pageSlider" min="1" value="1">
+    <span id="pageInfo">0 / 0</span>
+    <button id="nextBtn" class="btn-secondary">Next</button>
+  </div>
+
+  <script>
+    const fileInput = document.getElementById('fileInput');
+    const fileInputHome = document.getElementById('fileInputHome');
+    const home = document.getElementById('home');
+    const reader = document.getElementById('reader');
+    const topBar = document.getElementById('topBar');
+    const bottomBar = document.getElementById('bottomBar');
+    const comicTitle = document.getElementById('comicTitle');
+    const modeBtn = document.getElementById('modeBtn');
+    const pageSlider = document.getElementById('pageSlider');
+    const pageInfo = document.getElementById('pageInfo');
+    const prevBtn = document.getElementById('prevBtn');
+    const nextBtn = document.getElementById('nextBtn');
+
+    let images = []; // Array of object URLs
+    let currentComicName = '';
+    let currentPage = 0;
+    let mode = 'vertical'; // 'vertical' or 'paged'
+    let barsVisible = true;
+
+    const handleFile = async (e) => {
+      const file = e.target.files[0];
+      if (!file) return;
+
+      // Clear old object URLs to free memory
+      images.forEach(url => URL.revokeObjectURL(url));
+      images = [];
+
+      currentComicName = file.name;
+      comicTitle.textContent = file.name.replace(/\.(cbz|zip)$/i, '');
+      home.innerHTML = '<h2>Loading...</h2>';
+      home.style.display = 'flex';
+      reader.style.display = 'none';
+
+      try {
+        const zip = await JSZip.loadAsync(file);
+        const imageFiles = Object.keys(zip.files)
+          .filter(name => !zip.files[name].dir && /\.(jpe?g|png|webp|gif)$/i.test(name))
+          .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+
+        for (const name of imageFiles) {
+          const blob = await zip.files[name].async('blob');
+          images.push(URL.createObjectURL(blob));
+        }
+
+        if (images.length === 0) {
+          home.innerHTML = '<h2>No images found in this file.</h2>';
+          return;
+        }
+
+        // Load saved progress
+        const savedPage = parseInt(localStorage.getItem('comic_pos_' + currentComicName) || '0', 10);
+        currentPage = Math.min(Math.max(0, savedPage), images.length - 1);
+
+        pageSlider.max = images.length;
+        modeBtn.style.display = 'inline-block';
+        home.style.display = 'none';
+        renderReader();
+        updateUI();
+        toggleBars(false); // Start immersive
+      } catch (err) {
+        home.innerHTML = `<h2>Error loading file</h2><p>${err.message}</p>`;
+      }
+    };
+
+    function renderReader() {
+      reader.innerHTML = '';
+      reader.className = mode;
+      reader.style.display = 'flex';
+
+      if (mode === 'vertical') {
+        images.forEach((src, i) => {
+          const img = document.createElement('img');
+          img.src = src;
+          img.loading = 'lazy';
+          img.dataset.index = i;
+          reader.appendChild(img);
+        });
+        // Jump to saved page
+        setTimeout(() => {
+          const target = reader.children[currentPage];
+          if (target) target.scrollIntoView();
+        }, 100);
+      } else {
+        const img = document.createElement('img');
+        img.src = images[currentPage];
+        reader.appendChild(img);
+      }
+    }
+
+    function updateUI() {
+      pageSlider.value = currentPage + 1;
+      pageInfo.textContent = `${currentPage + 1} / ${images.length}`;
+      if (currentComicName) {
+        localStorage.setItem('comic_pos_' + currentComicName, currentPage);
+      }
+    }
+
+    function goToPage(index) {
+      if (index < 0 || index >= images.length) return;
+      currentPage = index;
+      if (mode === 'paged') {
+        reader.querySelector('img').src = images[currentPage];
+      } else {
+        const target = reader.children[currentPage];
+        if (target) target.scrollIntoView({ behavior: 'auto' });
+      }
+      updateUI();
+    }
+
+    function toggleBars(forceState) {
+      barsVisible = typeof forceState === 'boolean' ? forceState : !barsVisible;
+      topBar.classList.toggle('hidden-top', !barsVisible);
+      bottomBar.classList.toggle('hidden-bottom', !barsVisible);
+    }
+
+    // Events
+    fileInput.addEventListener('change', handleFile);
+    fileInputHome.addEventListener('change', handleFile);
+
+    modeBtn.addEventListener('click', () => {
+      mode = mode === 'vertical' ? 'paged' : 'vertical';
+      modeBtn.textContent = `Mode: ${mode === 'vertical' ? 'Vertical' : 'Paged'}`;
+      renderReader();
+    });
+
+    pageSlider.addEventListener('input', (e) => goToPage(parseInt(e.target.value, 10) - 1));
+    prevBtn.addEventListener('click', () => goToPage(currentPage - 1));
+    nextBtn.addEventListener('click', () => goToPage(currentPage + 1));
+
+    // Tap to toggle bars or turn page in Paged mode
+    reader.addEventListener('click', (e) => {
+      if (mode === 'paged') {
+        const width = window.innerWidth;
+        if (e.clientX < width * 0.25) return goToPage(currentPage - 1);
+        if (e.clientX > width * 0.75) return goToPage(currentPage + 1);
+      }
+      toggleBars();
+    });
+
+    // Track scroll position in Vertical mode
+    window.addEventListener('scroll', () => {
+      if (mode !== 'vertical' || images.length === 0) return;
+      const imgs = reader.querySelectorAll('img');
+      for (let i = 0; i < imgs.length; i++) {
+        const rect = imgs[i].getBoundingClientRect();
+        if (rect.top <= window.innerHeight * 0.5 && rect.bottom >= 0) {
+          if (currentPage !== i) {
+            currentPage = i;
+            updateUI();
+          }
+          break;
+        }
+      }
+    }, { passive: true });
+  </script>
+</body>
+</html>
